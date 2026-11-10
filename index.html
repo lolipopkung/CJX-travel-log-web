@@ -1622,8 +1622,9 @@ function viewHome() {
           ใช้ได้ถึง <b>${esc(bk.use_to)}</b> ${left <= 0 ? '(วันสุดท้ายวันนี้)' : '(อีก ' + left + ' วัน)'}<br>
           พ้นกำหนดแล้วโมดูลนี้จะหายไปเอง ระบบกลับไปใช้รถประจำ —
           ถ้ายังต้องใช้ต่อ ต้องยื่นคำขอใหม่ให้หัวหน้าอนุมัติ</span></div></div>`));
-    } else {
+    } else if (hasFleetCard()) {
       // ไม่มีรถสำรอง -> ไม่โชว์โมดูล แต่บอกทางไว้เผื่อรถเสีย
+      // (เฉพาะคนมี Fleet card — คนไม่มี Fleet card เบิกตาม กม. ไม่มีรถที่ลงทะเบียนบัตรให้ทดแทน)
       nodes.push(el(`<div class="card">
         <div style="display:flex;align-items:center;gap:9px">
           <span style="font-size:19px">🔧</span>
@@ -1729,9 +1730,11 @@ function viewGarage() {
       เพราะ Fleet card ของบริษัทผูกกับ<b>ป้ายทะเบียน</b>และ<b>ชนิดน้ำมัน</b>
       เติมข้ามประเภทไม่ได้ (เก๋งเบนซิน → กระบะดีเซล ใช้บัตรเดิมไม่ได้)<br>
       เปลี่ยนรถประจำถาวร ให้ยื่นคำขอที่แท็บ "คำขอ"</span></div>`));
-    nodes.push(el('<button class="btn gh" id="addb">🔧 ขอใช้รถทดแทนชั่วคราว</button>'));
-    nodes.push(el(`<div class="hint">ใช้เฉพาะกรณีรถเสีย เข้าอู่ หรือต้องใช้รถคันอื่นชั่วคราว
-      — ต้องระบุช่วงวันที่ และหัวหน้าอนุมัติก่อน</div>`));
+    if (hasFleetCard()) {
+      nodes.push(el('<button class="btn gh" id="addb">🔧 ขอใช้รถทดแทนชั่วคราว</button>'));
+      nodes.push(el(`<div class="hint">ใช้เฉพาะกรณีรถเสีย เข้าอู่ หรือต้องใช้รถคันอื่นชั่วคราว
+        — ต้องระบุช่วงวันที่ และหัวหน้าอนุมัติก่อน</div>`));
+    }
   }
   shell('โรงรถของฉัน', nodes, { back: () => go('home'), tabs: true });
   // ปุ่มแก้ไขข้อมูลรถหลักถูกถอดออก 25 ส.ค. 2569 — บันทึกครั้งแรกแล้วแก้ไม่ได้
@@ -5812,14 +5815,19 @@ async function viewClaimRecipient(opts) {
   opts = opts || {};
   let cur = null;
   try { const { data } = await sb.from('claim_recipients').select('*').eq('user_id', S.profile.id).maybeSingle(); cur = data; } catch {}
+  // ชื่อ-นามสกุลดึงจากข้อมูลพนักงานที่ login อยู่ ไม่ให้กรอกซ้ำ (ไม่มีชื่อในระบบ -> กรอกเอง)
+  const hrName = String(S.profile.full_name || '').trim().replace(/\s+/g, ' ');
   const b = el(`<main>
     <div class="note i"><span>🧾</span><span>ข้อมูลนี้ใช้ประกอบการเบิกค่าเดินทาง — กรอกครั้งแรกครั้งเดียว
       ครั้งถัดไปฝ่ายบัญชีเปิดดูจากในแอปได้ ไม่ต้องแนบซ้ำ</span></div>
     <div class="card"><h3>ข้อมูลผู้รับเงิน</h3>
-      <label class="f"><span>ชื่อจริง (ภาษาไทย) <b style="color:var(--r)">*</b></span>
+      ${hrName ? `<label class="f"><span>ชื่อ-นามสกุล</span>
+        <div style="border:1px solid var(--field);border-radius:9px;padding:8px 11px;background:var(--surface-2);font-weight:600;color:var(--ink)">${esc(hrName)}</div>
+        <span class="lb" style="display:block;margin-top:4px">ดึงจากข้อมูลพนักงาน (รหัส ${esc(S.profile.employee_code || '')}) — ถ้าไม่ถูกต้องแจ้ง Admin</span></label>`
+      : `<label class="f"><span>ชื่อจริง (ภาษาไทย) <b style="color:var(--r)">*</b></span>
         <input id="rcfn" value="${esc((cur?.full_name_th || '').split(' ')[0] || '')}"></label>
       <label class="f" style="margin-top:8px"><span>นามสกุล (ภาษาไทย) <b style="color:var(--r)">*</b></span>
-        <input id="rcln" value="${esc((cur?.full_name_th || '').split(' ').slice(1).join(' '))}"></label>
+        <input id="rcln" value="${esc((cur?.full_name_th || '').split(' ').slice(1).join(' '))}"></label>`}
       <label class="f" style="margin-top:8px"><span>ธนาคาร</span>
         <div style="border:1px solid var(--field);border-radius:9px;padding:8px 11px;background:var(--surface-2);font-weight:600;color:var(--ink)">🏦 ธนาคารกสิกรไทย</div>
         <span class="lb" style="display:block;margin-top:4px">บริษัทกำหนดให้เบิกจ่ายผ่านกสิกรไทยเท่านั้น</span></label>
@@ -5838,8 +5846,9 @@ async function viewClaimRecipient(opts) {
     const f = i.files?.[0]; $('#' + k + 'n').textContent = f ? '✓ ' + f.name : ''; }; });
 
   $('#rcsave').onclick = async (e) => {
-    const fn = $('#rcfn').value.trim(), ln = $('#rcln').value.trim(), acc = $('#rcacc').value.trim();
-    if (!fn || !ln) return toast('กรอกชื่อ-นามสกุล (ภาษาไทย)', 1);
+    const acc = $('#rcacc').value.trim();
+    const fullName = hrName || [$('#rcfn')?.value.trim(), $('#rcln')?.value.trim()].filter(Boolean).join(' ');
+    if (!hrName && (!$('#rcfn').value.trim() || !$('#rcln').value.trim())) return toast('กรอกชื่อ-นามสกุล (ภาษาไทย)', 1);
     if (!acc) return toast('กรอกเลขที่บัญชี', 1);
     const idF = $('#rcidcard').files?.[0], bbF = $('#rcbankbook').files?.[0];
     if (!cur?.idcard_path && !idF) return toast('แนบสำเนาบัตรประชาชน', 1);
@@ -5856,7 +5865,7 @@ async function viewClaimRecipient(opts) {
       const idPath = idF ? await up(idF, 'idcard') : cur?.idcard_path;
       const bbPath = bbF ? await up(bbF, 'bankbook') : cur?.bankbook_path;
       const { error } = await sb.from('claim_recipients').upsert({
-        user_id: S.profile.id, full_name_th: fn + ' ' + ln, bank_name: 'ธนาคารกสิกรไทย',
+        user_id: S.profile.id, full_name_th: fullName, bank_name: 'ธนาคารกสิกรไทย',
         bank_account_no: acc, idcard_path: idPath, bankbook_path: bbPath, updated_at: new Date().toISOString() });
       if (error) throw error;
       S.hasRecipient = true;
