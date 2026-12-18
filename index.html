@@ -1709,6 +1709,7 @@ function viewHome() {
     nodes.push(el(`<div class="note i"><span>🔏</span><span>ระบบบันทึกตำแหน่งเฉพาะช่วง
       "เริ่มปฏิบัติงาน → สิ้นสุดการทำงาน" เท่านั้น ช่วงเวลาอื่นไม่มีการเก็บพิกัดของคุณ
       และไม่ได้ติดตามการเดินทางส่วนตัว</span></div>`));
+    nodes.push(el('<div id="penudge"></div>'));
   } else {
     const open = (t.stops || []).filter(s => !s.job_type_code).length;
     // ในเปลือกแอป Android ไม่ต้องเตือน เพราะเก็บต่อได้แม้ล็อกจอ
@@ -1752,6 +1753,88 @@ function viewHome() {
   if ($('#start')) $('#start').onclick = startFlow;
   if ($('#open')) $('#open').onclick = () => go('active');
   checkBackupExpiry();
+  homePersonalEmailNudge();
+}
+
+/* ชวนพนักงานที่ไม่มีอีเมลบริษัท ผูกอีเมลส่วนตัวไว้กู้ PIN (ปิดได้ · ไม่ถามซ้ำ) */
+async function homePersonalEmailNudge() {
+  const box = $('#penudge');
+  if (!box || S.profile.contact_email || LS.get('peNudgeOff')) return;
+  let r = null; try { ({ data: r } = await sb.rpc('my_personal_email')); } catch {}
+  if (!r?.eligible || r.email || !$('#penudge')) return;
+  box.innerHTML = `<div class="note i"><span>📧</span><span style="flex:1"><b>ผูกอีเมลส่วนตัวไว้กู้ PIN</b><br>
+      คุณไม่มีอีเมลบริษัท — ถ้าลืม PIN ต้องรอ Admin ผูกอีเมลไว้จะตั้ง PIN ใหม่เองได้ทันที
+      <div style="margin-top:6px"><button class="link" id="pego" style="padding:0">ผูกอีเมลตอนนี้</button>
+      · <button class="link" id="peoff" style="padding:0;color:var(--ink-2)">ไม่ต้องเตือนอีก</button></div></span></div>`;
+  $('#pego').onclick = () => go('settings');
+  $('#peoff').onclick = () => { LS.set('peNudgeOff', 1); box.innerHTML = ''; };
+}
+
+/* การ์ด "อีเมลสำหรับกู้ PIN" ในหน้าตั้งค่า — เฉพาะคนไม่มีอีเมลในไฟล์ HR (sql/54 · pin-otp) */
+async function renderPersonalEmail(box) {
+  if (!box) return;
+  let r = null; try { ({ data: r } = await sb.rpc('my_personal_email')); } catch {}
+  if (!r?.eligible) { box.innerHTML = ''; return; }
+  const OTP_ERR = { WRONG_OTP: 'รหัสไม่ถูกต้อง', EXPIRED: 'รหัสหมดอายุ — กดส่งรหัสใหม่', LOCKED: 'ใส่ผิดเกิน 5 ครั้ง — กดส่งรหัสใหม่',
+    TAKEN: 'อีเมลนี้ผูกกับพนักงานคนอื่นแล้ว', BAD_EMAIL: 'รูปแบบอีเมลไม่ถูกต้อง', TOO_MANY: 'ขอรหัสเกิน 3 ครั้งใน 1 ชั่วโมง รอสักครู่',
+    HAS_HR_EMAIL: 'คุณมีอีเมลบริษัทในระบบแล้ว ไม่ต้องผูกอีเมลส่วนตัว', NO_EMAIL_PROVIDER: 'ระบบอีเมลยังไม่เปิดใช้ แจ้ง Admin',
+    SEND_FAILED: 'ส่งอีเมลไม่สำเร็จ ลองใหม่อีกครั้ง' };
+  const call = async (body) => { try { const { data } = await sb.functions.invoke('pin-otp', { body }); return data; } catch { return null; } };
+
+  const showBound = () => {
+    box.innerHTML = `<div class="card"><h3>📧 อีเมลสำหรับกู้ PIN</h3>
+      <div class="item"><div class="tx"><div class="s">อีเมลส่วนตัว (ยืนยันแล้ว)</div><div class="h">${esc(r.email)}</div></div></div>
+      <div class="lb" style="margin-top:4px">ลืม PIN เมื่อไหร่ ระบบส่งรหัส OTP มาที่อีเมลนี้ · ไม่ใช้ส่งเรื่องอื่น</div>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn gh" id="pechg" style="flex:1">เปลี่ยนอีเมล</button>
+        <button class="btn gh" id="pedel" style="flex:1">ลบออก</button></div></div>`;
+    $('#pechg').onclick = showForm;
+    $('#pedel').onclick = async () => {
+      if (!await askConfirm('ลบอีเมลกู้ PIN?', 'ถ้าลืม PIN จะต้องให้ Admin ออก PIN ใบใหม่แทน', 'ลบออก', true)) return;
+      await sb.rpc('remove_personal_email'); r.email = null; toast('ลบอีเมลแล้ว'); showForm();
+    };
+  };
+  const showForm = () => {
+    box.innerHTML = `<div class="card"><h3>📧 อีเมลสำหรับกู้ PIN</h3>
+      <div class="sub">คุณไม่มีอีเมลบริษัทในไฟล์ HR — ใส่อีเมลส่วนตัว (เช่น Gmail) ไว้ ถ้าลืม PIN จะตั้งใหม่เองได้ทันที ไม่ต้องรอ Admin</div>
+      <label class="f" style="margin-top:8px"><span>อีเมลส่วนตัว</span>
+        <input id="peem" type="email" inputmode="email" autocomplete="email" placeholder="name@gmail.com" value="${esc(r.email || '')}"></label>
+      <button class="btn" id="pesend" style="margin-top:8px">ส่งรหัสยืนยันไปที่อีเมลนี้</button>
+      ${r.email ? '<button class="link" id="pecancel">ยกเลิก</button>' : ''}
+      <div class="lb" style="margin-top:6px">🔒 ใช้ส่งรหัส OTP ตอนลืม PIN เท่านั้น · ลบออกเองได้ทุกเมื่อ</div></div>`;
+    if ($('#pecancel')) $('#pecancel').onclick = showBound;
+    $('#pesend').onclick = async (e) => {
+      const email = $('#peem').value.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('รูปแบบอีเมลไม่ถูกต้อง', 1);
+      e.target.disabled = true; e.target.textContent = 'กำลังส่ง…';
+      const d = await call({ action: 'bind_request', email });
+      if (!d?.ok) { e.target.disabled = false; e.target.textContent = 'ส่งรหัสยืนยันไปที่อีเมลนี้';
+        return toast(OTP_ERR[d?.code] || 'ส่งรหัสไม่สำเร็จ', 1, 7000); }
+      showOtp(email, d.ttl_min || 10);
+    };
+  };
+  const showOtp = (email, ttl) => {
+    box.innerHTML = `<div class="card"><h3>📧 ยืนยันอีเมล</h3>
+      <div class="note g"><span>✉️</span><span>ส่งรหัส 6 หลักไปที่ <b>${esc(email)}</b> แล้ว ใช้ได้ภายใน ${ttl} นาที
+        (ไม่เห็นให้ดูในโฟลเดอร์ Junk/Spam)</span></div>
+      <label class="f"><span>รหัสยืนยันจากอีเมล</span>
+        <input id="peotp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></label>
+      <button class="btn" id="pever" style="margin-top:8px">ยืนยัน</button>
+      <button class="link" id="peback">แก้ไขอีเมล / ส่งรหัสใหม่</button></div>`;
+    $('#peback').onclick = showForm;
+    setTimeout(() => $('#peotp')?.focus(), 100);
+    $('#pever').onclick = async (e) => {
+      const otp = $('#peotp').value.replace(/\D/g, '');
+      if (otp.length !== 6) return toast('กรอกรหัส 6 หลักจากอีเมล', 1);
+      e.target.disabled = true; e.target.textContent = 'กำลังยืนยัน…';
+      const d = await call({ action: 'bind_verify', otp });
+      if (!d?.ok) { e.target.disabled = false; e.target.textContent = 'ยืนยัน';
+        return toast((OTP_ERR[d?.code] || 'ยืนยันไม่สำเร็จ') + (d?.code === 'WRONG_OTP' ? ` (เหลือ ${d.left ?? 0} ครั้ง)` : ''), 1, 7000); }
+      r.email = d.email || email; LS.set('peNudgeOff', 1);
+      toast('ผูกอีเมลเรียบร้อย — ลืม PIN ครั้งหน้าใช้รหัส OTP ทางอีเมลนี้ได้'); showBound();
+    };
+  };
+  r.email ? showBound() : showForm();
 }
 
 function checkBackupExpiry() {
@@ -5757,6 +5840,7 @@ async function viewSettings() {
         ไม่มีอีเมลในไฟล์รายชื่อ HR — ใช้แอปได้ปกติทุกอย่าง
         เพียงแต่ระบบส่งแจ้งเตือนทางอีเมลไปหาคุณไม่ได้
         (แจ้งเตือนในแอปยังเห็นครบ)</span></div>`}</div>`),
+    el('<div id="pebox"></div>'),
     el(`<div class="card"><h3>รถของฉัน</h3><div class="list">
       ${S.vehicles.map(v => kv(v.is_primary ? 'รถหลัก' : 'รถสำรอง',
         `${v.plate} · ${v.brand_name || ''} ${v.model_name || ''}`)).join('') || kv('ยังไม่มีรถ', '—')}</div>
@@ -5782,6 +5866,7 @@ async function viewSettings() {
   $('#gosync').onclick = () => go('syncstatus');
   // เปลี่ยน PIN เอง — หน้าเดียวกับตอนเข้าใช้งานครั้งแรก แต่มีปุ่มย้อนกลับ
   $('#chpin').onclick = () => viewSetPin(false);
+  renderPersonalEmail($('#pebox'));
   $('#out').onclick = async () => {
     if (S.trip) return toast('ต้องกด "สิ้นสุดการทำงาน" ให้เรียบร้อยก่อนออกจากระบบ', 1);
     if (S.pending && !await askConfirm('ยังมีข้อมูลค้างอยู่',
@@ -6157,7 +6242,8 @@ async function viewTravelClaim() {
   try {
     const { data, error } = await sb.rpc('claimable_sessions', { p_days: 90 });
     if (error) throw error;
-    trips = data || [];
+    // เรียงจากเก่า -> ใหม่ ให้เบิกทริปที่ค้างนานก่อน
+    trips = (data || []).slice().sort((a, b) => new Date(a.start_at) - new Date(b.start_at));
   } catch (e) { console.warn('claimable_sessions', e?.message); }
   const rate = +(S.master.kmRate || 6);
   const tripTime = d => d ? new Date(d).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' }) : '–';
