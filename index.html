@@ -671,10 +671,10 @@ function viewLogin() {
     <div class="note i"><span>🔑</span><span><b>ยังไม่มี PIN?</b>
       ติดต่อ Admin เพื่อขอ PIN ครั้งแรก — ใช้เข้าได้ครั้งเดียว
       เข้าแล้วระบบจะให้คุณตั้ง PIN ใหม่ที่มีแค่คุณรู้ทันที</span></div>
-    <button class="btn gh" id="forgot">🔓 ลืม PIN — ขอ PIN ใบใหม่</button>
-    <div class="note w"><span>❓</span><span><b>ลืม PIN / เปลี่ยนเครื่อง</b>
-      กดปุ่มด้านบนเพื่อแจ้ง Admin ระบบไม่ได้เก็บ PIN เป็นตัวเลขไว้ที่ไหน
-      จึงดูย้อนหลังให้ไม่ได้ ต้องออกใบใหม่เท่านั้น</span></div>
+    <button class="btn gh" id="forgot">🔓 ลืม PIN — รับรหัส OTP ทางอีเมล</button>
+    <div class="note w"><span>❓</span><span><b>ลืม PIN</b>
+      ระบบส่งรหัส OTP ไปที่อีเมลบริษัทของคุณ (ตามไฟล์ HR) แล้วตั้ง PIN ใหม่ได้เอง ·
+      ไม่มีอีเมลในระบบ ระบบจะแจ้ง Admin ให้ออก PIN ใบใหม่แทน · <b>เปลี่ยนมือถือ</b> ต้องแจ้ง Admin ปลดเครื่องเดิม</span></div>
     <div class="note g"><span>🔒</span><span>แอปนี้บันทึกตำแหน่งเฉพาะช่วงที่กด
       "เริ่มปฏิบัติงาน" จนถึง "สิ้นสุดการทำงาน" เท่านั้น ไม่ได้ติดตามการเดินทางส่วนตัวของคุณ</span></div>
   </main>`);
@@ -715,7 +715,9 @@ function viewLogin() {
     boot();
   };
 
-  $('#forgot').onclick = () => askPinReset($('#ec').value.trim());
+  $('#forgot').onclick = () => askPinReset($('#ec').value.trim(), (code, pin) => {
+    $('#ec').value = code; $('#pin').value = pin; go2();     // ตั้ง PIN ใหม่สำเร็จ -> เข้าระบบให้เลย
+  });
   $('#pinin').onclick = go2;
   $('#pin').onkeydown = (e) => { if (e.key === 'Enter') go2(e); };
   setTimeout(() => { if (!$('#ec').value) $('#ec').focus(); else $('#pin').focus(); }, 150);
@@ -731,37 +733,105 @@ function friendly(e) {
   return s.slice(0, 160);
 }
 
-/* ลืม PIN — ส่งคำขอให้ Admin ออกใบใหม่ (ดู sql/18_pin_reset.sql)
-   ฐานข้อมูลตอบเหมือนกันทุกกรณี ไม่บอกว่ารหัสพนักงานนี้มีจริงไหม
-   ไม่งั้นหน้านี้จะกลายเป็นเครื่องมือไล่เดารหัสพนักงานที่มีอยู่จริง */
-function askPinReset(preset) {
+/* ลืม PIN — ขอ OTP ทางอีเมล แล้วตั้ง PIN ใหม่เอง (Edge Function pin-otp · sql/53)
+   OTP ส่งไปที่อีเมลในไฟล์ HR เท่านั้น ไม่ใช่อีเมลที่พิมพ์บนหน้านี้ — รู้รหัสพนักงานคนอื่น
+   อย่างเดียวจึงยึดบัญชีไม่ได้ · ไม่มีอีเมล/ฟังก์ชันใช้ไม่ได้ -> ส่งคำขอให้ Admin แบบเดิม (sql/18) */
+const CODE_RE = /^([0-9]{8}|[A-Z]{3}[0-9]{7})$/;
+const normCode = v => String(v || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function requestAdminPinReset(code) {
+  await sb.rpc('request_pin_reset', { p_employee_code: code });
+}
+function askPinReset(preset, onDone) {
+  let code = normCode(preset);
   const d = el(`<div class="dlg">
     <div style="font-size:30px;text-align:center">🔓</div>
-    <h3>ขอ PIN ใบใหม่</h3>
-    <div style="font-size:13.5px">กรอกรหัสพนักงานของคุณ ระบบจะแจ้ง Admin
-      ให้ออก PIN ใบใหม่ Admin จะติดต่อกลับเพื่อยืนยันตัวตนก่อนมอบให้</div>
-    <label class="f"><span>รหัสพนักงาน</span>
-      <input id="rc" placeholder="80xxxxxx หรือ CMTxxxxxxx"
-             value="${esc(preset || '')}"></label>
-    <button class="btn" id="rs">ส่งคำขอ</button>
-    <button class="link" id="rx">ยกเลิก</button></div>`);
+    <h3>ลืม PIN</h3>
+    <div id="fpBody"></div></div>`);
   overlay(d);
-  $('#rx').onclick = closeOverlay;
-  $('#rs').onclick = async (e) => {
-    const code = $('#rc').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (!/^([0-9]{8}|[A-Z]{3}[0-9]{7})$/.test(code))
-      return toast('รหัสพนักงานต้องเป็นตัวเลข 8 หลัก หรือตัวอักษร 3 ตัว + เลข 7 หลัก', 1);
-    e.target.disabled = true; e.target.textContent = 'กำลังส่ง…';
-    try {
-      await sb.rpc('request_pin_reset', { p_employee_code: code });
-    } catch (err) {
-      e.target.disabled = false; e.target.textContent = 'ส่งคำขอ';
-      return toast('ส่งคำขอไม่สำเร็จ: ' + (err?.message || err), 1, 7000);
-    }
-    closeOverlay();
-    toast('ส่งคำขอแล้ว — Admin จะติดต่อกลับเพื่อยืนยันตัวตนแล้วมอบ PIN ใบใหม่ให้',
-          0, 8000);
+  const body = $('#fpBody');
+
+  const step1 = () => {
+    body.innerHTML = `<div style="font-size:13.5px">กรอกรหัสพนักงาน ระบบจะส่ง <b>รหัส OTP 6 หลัก</b>
+        ไปที่อีเมลบริษัทของคุณ (ตามไฟล์ HR)</div>
+      <label class="f"><span>รหัสพนักงาน</span>
+        <input id="rc" placeholder="80xxxxxx หรือ CMTxxxxxxx" value="${esc(code)}"></label>
+      <button class="btn" id="rs">ส่งรหัส OTP</button>
+      <button class="link" id="rx">ยกเลิก</button>`;
+    $('#rx').onclick = closeOverlay;
+    $('#rs').onclick = async (e) => {
+      code = normCode($('#rc').value);
+      if (!CODE_RE.test(code)) return toast('รหัสพนักงานต้องเป็นตัวเลข 8 หลัก หรือตัวอักษร 3 ตัว + เลข 7 หลัก', 1);
+      e.target.disabled = true; e.target.textContent = 'กำลังส่ง…';
+      await sendOtp(() => { e.target.disabled = false; e.target.textContent = 'ส่งรหัส OTP'; });
+    };
   };
+
+  // ขอ OTP · onFail = คืนปุ่ม
+  const sendOtp = async (onFail) => {
+    let r = null;
+    try { const res = await sb.functions.invoke('pin-otp', { body: { action: 'request', employee_code: code } }); r = res.data; }
+    catch { r = null; }
+    if (r?.ok && r.channel === 'email') return step2(r.masked, r.ttl_min || 10);
+    if (r?.ok && r.channel === 'admin') {
+      closeOverlay();
+      return toast('ไม่พบอีเมลของคุณในระบบ — ส่งคำขอให้ Admin ออก PIN ใบใหม่แล้ว Admin จะติดต่อกลับเพื่อยืนยันตัวตน', 0, 9000);
+    }
+    if (r?.code === 'TOO_MANY') { onFail?.(); return toast('ขอรหัสเกิน 3 ครั้งใน 1 ชั่วโมง — รอสักครู่ หรือแจ้ง Admin', 1, 7000); }
+    if (r?.code === 'BAD_CODE') { onFail?.(); return toast('รหัสพนักงานไม่ถูกต้อง', 1); }
+    // ฟังก์ชันยังไม่ deploy / ส่งอีเมลไม่สำเร็จ -> ใช้ช่องทาง Admin แบบเดิม
+    try { await requestAdminPinReset(code); } catch {}
+    closeOverlay();
+    toast('ส่ง OTP ทางอีเมลไม่สำเร็จ — ส่งคำขอให้ Admin ออก PIN ใบใหม่แทนแล้ว', 1, 9000);
+  };
+
+  const step2 = (masked, ttl) => {
+    body.innerHTML = `<div class="note g"><span>📧</span><span>ส่งรหัส OTP ไปที่ <b>${esc(masked || 'อีเมลของคุณ')}</b> แล้ว
+        ใช้ได้ภายใน ${ttl} นาที (ไม่เห็นให้ดูในโฟลเดอร์ Junk/Spam)</span></div>
+      <label class="f"><span>รหัส OTP 6 หลักจากอีเมล</span>
+        <input id="fpOtp" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"></label>
+      <label class="f"><span>PIN ใหม่ ${CFG.pinLength} หลัก</span>
+        <input id="fpPin" type="password" inputmode="numeric" maxlength="${CFG.pinLength}" autocomplete="new-password" placeholder="••••••"></label>
+      <label class="f"><span>ยืนยัน PIN ใหม่</span>
+        <input id="fpPin2" type="password" inputmode="numeric" maxlength="${CFG.pinLength}" autocomplete="new-password" placeholder="••••••"></label>
+      <div class="hint">ห้ามใช้เลขซ้ำกันทั้งหมด (111111) และเลขเรียง (123456)</div>
+      <button class="btn" id="fpGo">ตั้ง PIN ใหม่ แล้วเข้าระบบ</button>
+      <div style="display:flex;justify-content:space-between;margin-top:6px">
+        <button class="link" id="fpResend" disabled>ส่งรหัสอีกครั้ง (60)</button>
+        <button class="link" id="fpAdmin">ไม่ได้รับอีเมล? แจ้ง Admin</button></div>`;
+    setTimeout(() => $('#fpOtp')?.focus(), 100);
+    let left = 60;
+    const tick = setInterval(() => {
+      const b = $('#fpResend'); if (!b) return clearInterval(tick);
+      if (--left <= 0) { clearInterval(tick); b.disabled = false; b.textContent = 'ส่งรหัสอีกครั้ง'; }
+      else b.textContent = `ส่งรหัสอีกครั้ง (${left})`;
+    }, 1000);
+    $('#fpResend').onclick = async (e) => { e.target.disabled = true; e.target.textContent = 'กำลังส่ง…';
+      await sendOtp(() => { e.target.disabled = false; e.target.textContent = 'ส่งรหัสอีกครั้ง'; }); };
+    $('#fpAdmin').onclick = async () => {
+      try { await requestAdminPinReset(code); } catch {}
+      closeOverlay(); toast('ส่งคำขอให้ Admin แล้ว — Admin จะติดต่อกลับเพื่อยืนยันตัวตน', 0, 8000);
+    };
+    $('#fpGo').onclick = async (e) => {
+      const otp = $('#fpOtp').value.replace(/\D/g, ''), a = $('#fpPin').value.trim(), b = $('#fpPin2').value.trim();
+      if (otp.length !== 6) return toast('กรอกรหัส OTP 6 หลักจากอีเมล', 1);
+      if (!new RegExp(`^[0-9]{${CFG.pinLength}}$`).test(a)) return toast(`PIN ต้องเป็นตัวเลข ${CFG.pinLength} หลัก`, 1);
+      if (/^(\d)\1{5}$/.test(a) || a === '123456' || a === '654321') return toast('PIN ง่ายเกินไป ตั้งใหม่', 1);
+      if (a !== b) return toast('ยืนยัน PIN ไม่ตรงกัน', 1);
+      e.target.disabled = true; e.target.textContent = 'กำลังตั้ง PIN…';
+      let r = null;
+      try { const res = await sb.functions.invoke('pin-otp', { body: { action: 'verify', employee_code: code, otp, new_pin: a } }); r = res.data; }
+      catch { r = null; }
+      if (r?.ok) { clearInterval(tick); closeOverlay(); toast('ตั้ง PIN ใหม่แล้ว — กำลังเข้าระบบ'); return onDone?.(code, a); }
+      e.target.disabled = false; e.target.textContent = 'ตั้ง PIN ใหม่ แล้วเข้าระบบ';
+      toast(({ WRONG_OTP: `รหัส OTP ไม่ถูกต้อง (ลองได้อีก ${r?.left ?? 0} ครั้ง)`,
+               EXPIRED: 'รหัส OTP หมดอายุหรือใช้ไปแล้ว — กด "ส่งรหัสอีกครั้ง"',
+               LOCKED: 'ใส่รหัสผิดเกิน 5 ครั้ง — กด "ส่งรหัสอีกครั้ง"',
+               WEAK_PIN: 'PIN ง่ายเกินไป ตั้งใหม่', NO_PIN_ACCOUNT: 'บัญชีนี้ยังไม่ได้เปิดใช้ด้วย PIN — แจ้ง Admin' })[r?.code]
+            || 'ตั้ง PIN ไม่สำเร็จ ลองใหม่อีกครั้ง', 1, 7000);
+    };
+  };
+
+  step1();
 }
 
 /* ==================================================================== */
@@ -1824,8 +1894,10 @@ function blockUntilAlways(level) {
       : 'แอปต้องบันทึกเส้นทางต่อเนื่องแม้ล็อกหน้าจอ จึงต้องตั้งสิทธิ์ตำแหน่งเป็น '
         + '<b>"อนุญาตตลอดเวลา"</b> ถ้าตั้งเป็น "ขณะใช้แอป" ระบบจะจับพิกัดไม่ครบ '
         + 'และระยะทางจะขาดหาย เบิกไม่ได้'}</div>
-    <div class="note w"><span>👉</span><span>กดปุ่มด้านล่าง → เลือก <b>ตำแหน่ง</b>
-      → เลือก <b>อนุญาตตลอดเวลา</b> แล้วกลับมากดเริ่มงานอีกครั้ง</span></div>
+    <div class="note w"><span>👉</span><span>${IS_IOS
+      ? 'กดปุ่มด้านล่าง → เลือก <b>ตำแหน่ง</b> → เลือก <b>ตลอดเวลา</b> และเปิด <b>ตำแหน่งที่แม่นยำ</b>'
+      : 'กดปุ่มด้านล่าง → เลือก <b>ตำแหน่ง</b> → เลือก <b>อนุญาตตลอดเวลา</b>'}
+      แล้วกลับมากดเริ่มงานอีกครั้ง</span></div>
     <button class="btn" id="permset">เปิดหน้าตั้งค่าสิทธิ์</button>
     <button class="link" id="permre">ฉันตั้งเป็น "ตลอดเวลา" แล้ว ลองอีกครั้ง</button></div>`);
   overlay(d);
@@ -4077,9 +4149,12 @@ async function viewRequests(opts = {}) {
         ${r.fulfillment_status === 'issued' ? `<div class="card" style="margin-top:8px;background:#FFFDF0;border-color:var(--y-dk)">
           <div class="lb">เลข Fleet card ใบใหม่</div>
           <div class="mono" style="font-size:18px;font-weight:800;letter-spacing:1px">${esc(r.issued_value || '(รอบัญชีระบุ)')}</div>
-          ${r.fleet_card_pin ? `<div class="lb" style="margin-top:5px">PIN</div><div class="mono" style="font-size:16px;font-weight:800;letter-spacing:2px">${esc(r.fleet_card_pin)}</div>` : ''}
+          ${r.fleet_card_pin_enc ? `<div class="lb" style="margin-top:5px">PIN</div><div class="mono" id="pinv_${r.id}" style="font-size:16px;font-weight:800;letter-spacing:2px">••••</div>
+            <button class="link" data-pin="${r.id}" style="padding:4px 0 0">👁 แสดง PIN</button>` : ''}
           <div class="hint" style="padding-top:5px">ไปรับบัตรตัวจริงจากฝ่ายบัญชี แล้วกดปุ่มด้านล่างเพื่อปิดคำขอ</div></div>
           <button class="btn" data-got="${r.id}" style="margin-top:8px;padding:9px">✅ ยืนยันรับบัตรแล้ว (Received)</button>` : ''}
+        ${r.fulfillment_status === 'collected' && r.fleet_card_pin_enc ? `<div style="margin-top:4px"><span class="lb">PIN บัตร: </span><span class="mono" id="pinv_${r.id}">••••</span>
+          <button class="link" data-pin="${r.id}" style="padding:0 0 0 6px">👁 แสดง</button></div>` : ''}
         ${r.status === 'pending' ? `<button class="link" data-cancel="${r.id}" style="padding:6px 0 0;color:var(--r)">ยกเลิกคำขอนี้</button>` : ''}
       </div></div>`).join('')}</div></div>`));
 
@@ -4117,6 +4192,13 @@ async function viewRequests(opts = {}) {
     });
     updateFleetReq();
     if ($('#vh')) $('#vh').onchange = e => vehicle = S.vehicles.find(v => v.id === e.target.value);
+    document.querySelectorAll('[data-pin]').forEach(b => b.onclick = async () => {
+      const v = $('#pinv_' + b.dataset.pin);
+      if (b.dataset.shown) { v.textContent = '••••'; b.dataset.shown = ''; b.textContent = '👁 แสดง PIN'; return; }
+      const { data } = await sb.rpc('reveal_fleet_card_pin', { p_request: b.dataset.pin });
+      if (!data?.ok) return toast('ดู PIN ไม่ได้ (' + (data?.code || 'error') + ')', 1);
+      v.textContent = data.pin; b.dataset.shown = '1'; b.textContent = '🙈 ซ่อน PIN';
+    });
     document.querySelectorAll('[data-got]').forEach(b => b.onclick = async () => {
       const { data } = await sb.rpc('confirm_fleet_card_collected', { p_request: b.dataset.got });
       toast(data?.ok ? 'อัปเดตเลขบัตรใหม่ให้เรียบร้อยแล้ว' : 'ทำรายการไม่สำเร็จ', !data?.ok);
@@ -4263,17 +4345,34 @@ async function viewApprovals() {
     .forEach(r => renderFleetDocs($('#apdocs_' + r.id), r.id));
   tcRows.forEach(c => renderClaimItems($('#tcitems_' + c.id), c.id));
 
+  document.querySelectorAll('[data-reveal]').forEach(b => b.onclick = async () => {
+    const { data } = await sb.rpc('reveal_bank_account', { p_user: b.dataset.reveal });
+    if (!data?.ok) return toast('ดูเลขบัญชีไม่ได้ (' + (data?.code || 'error') + ')', 1);
+    const a = String(data.account || '');
+    $('#acc_' + b.dataset.cid).textContent = a.length === 10 ? `${a.slice(0, 3)}-${a.slice(3, 4)}-${a.slice(4, 9)}-${a.slice(9)}` : a;
+    b.remove();
+  });
+  document.querySelectorAll('[data-verify]').forEach(b => b.onclick = async () => {
+    if (!await askConfirm('ยืนยันตรวจบัญชีแล้ว?', 'ยืนยันว่าเปิดสำเนาสมุดบัญชีแล้ว ชื่อบัญชีตรงกับพนักงาน และเลขบัญชีตรงกับที่ลงทะเบียน', 'ตรวจแล้ว')) return;
+    b.disabled = true;
+    const { data } = await sb.rpc('verify_claim_recipient', { p_user: b.dataset.verify });
+    if (data?.ok !== true) { b.disabled = false; return toast('บันทึกไม่สำเร็จ (' + (data?.code || '') + ')', 1); }
+    toast('บันทึกการตรวจบัญชีแล้ว'); go('approvals');
+  });
   document.querySelectorAll('[data-pay]').forEach(b => b.onclick = async () => {
     if (!await askConfirm('ยืนยันจ่ายเงิน?', 'ยืนยันว่าจ่ายค่าเดินทางของคำขอนี้แล้ว — ระบบจะแจ้งพนักงาน', 'จ่ายเงินแล้ว')) return;
     b.disabled = true; b.textContent = 'กำลังบันทึก…';
     const { data } = await sb.rpc('pay_travel_claim', { p_claim: b.dataset.pay, p_note: null });
-    if (data?.ok !== true) { b.disabled = false; b.textContent = '💰 ยืนยันจ่ายเงิน'; return toast('ทำรายการไม่สำเร็จ (' + (data?.code || '') + ')', 1); }
+    if (data?.ok !== true) { b.disabled = false; b.textContent = '💰 ยืนยันจ่ายเงิน';
+      return toast(({ RECIPIENT_UNVERIFIED: 'ต้องตรวจบัญชีผู้รับเงินก่อน', NO_RECIPIENT: 'พนักงานยังไม่ลงทะเบียนบัญชีรับเงิน' })[data?.code]
+        || 'ทำรายการไม่สำเร็จ (' + (data?.code || '') + ')', 1); }
     toast('บันทึกการจ่ายเงินแล้ว'); go('approvals');
   });
 
   const decideClaim = async (id, ok, note) => {
     const { data } = await sb.rpc('decide_travel_claim', { p_claim: id, p_approve: ok, p_note: note || null });
     if (data?.ok !== true) return toast('ทำรายการไม่สำเร็จ (' + (data?.code || '') + ')', 1);
+    if (ok) kickOutbound();
     toast(ok ? 'อนุมัติแล้ว — ส่งบัญชีพิจารณาจ่ายเงิน' : 'บันทึกการไม่อนุมัติแล้ว');
     await refreshCounts(); go('approvals');
   };
@@ -4286,6 +4385,7 @@ async function viewApprovals() {
   const decide = async (id, ok, note) => {
     const { data } = await sb.rpc('decide_change_request', { p_request: id, p_approve: ok, p_note: note || null });
     if (data?.ok !== true) return toast('ทำรายการไม่สำเร็จ (' + (data?.code || '') + ')', 1);
+    if (ok && data.sent_to_accounting) kickOutbound();
     toast(ok ? (data.sent_to_accounting ? 'อนุมัติแล้ว — ส่งเรื่องให้บัญชี ' + data.sent_to_accounting : 'อนุมัติเรียบร้อย')
              : 'บันทึกการไม่อนุมัติแล้ว');
     await refreshCounts(); go('approvals');
@@ -4363,7 +4463,7 @@ async function viewFleetIssue() {
           <input id="pin_${r.id}" inputmode="numeric" placeholder="PIN บัตร (ถ้ามี)"></label>
         <button class="btn" data-issue="${r.id}" style="margin-top:10px">✓ อัพเดทเลขบัตร — แจ้งพนักงาน</button>`
       : `<div class="note g" style="margin-top:10px"><span>🔔</span><span>
-          แจ้งพนักงานแล้ว — เลข Fleet card <b class="mono">${esc(r.issued_value || '(ยังไม่ระบุ)')}</b>${r.fleet_card_pin ? ' · PIN <b class="mono">' + esc(r.fleet_card_pin) + '</b>' : ''}<br>
+          แจ้งพนักงานแล้ว — เลข Fleet card <b class="mono">${esc(r.issued_value || '(ยังไม่ระบุ)')}</b>${r.fleet_card_pin_enc ? ' · PIN บันทึกแล้ว (เข้ารหัส — พนักงานเจ้าของบัตรดูได้คนเดียว)' : ''}<br>
           รอพนักงานกด "ยืนยันรับบัตรแล้ว" (Received) จึงจะปิดคำขอและบันทึกเลขบัตรเข้าโรงรถ</span></div>`}
     </div>`);
   };
@@ -4930,6 +5030,7 @@ async function viewAdmin() {
       <div class="sub">ดูว่าออก user+PIN ให้ใครแล้ว · ใครมีอีเมล/ไม่มี · เข้าใช้ครั้งแรกแล้วยัง — ใช้ตามรายการนี้แจ้ง PIN ให้พนักงาน</div>
       <button class="btn gh" id="gopinrep" style="margin-top:10px">🔑 เปิดรายงานการออก PIN</button></div>`)] : []),
     el('<div id="pfbox"></div>'),
+    el(`<div class="card" id="mailbox"><h3>📧 คิวอีเมล (แจ้งฝ่ายบัญชี)</h3><div class="lb">กำลังโหลด…</div></div>`),
     el('<div class="card" id="hbox"><h3>สุขภาพข้อมูล</h3><div class="lb">กำลังโหลด…</div></div>'),
     el(`<div class="note i"><span>💻</span><span>ได้ไฟล์รายชื่อพนักงานชุดใหม่ → อัปเดตจากเครื่องคอมพิวเตอร์ (ลองก่อนด้วย <b>--dry-run</b>)<br>
       <span class="mono" style="font-size:11px">py tools/push_employees.py "&lt;ไฟล์ใหม่.xlsx&gt;" --code &lt;รหัส superadmin&gt; --pin &lt;PIN&gt; --effective 2026-09-01</span></span></div>`),
@@ -4938,6 +5039,28 @@ async function viewAdmin() {
 
   loadResetQueue();
   loadProfileFixQueue();
+
+  // สถานะคิวอีเมล + ปุ่มส่งที่ค้างทันที
+  const loadMail = async () => {
+    const box = $('#mailbox'); if (!box) return;
+    let st = null; try { ({ data: st } = await sb.rpc('outbound_status')); } catch {}
+    if (!st?.ok) { box.innerHTML = '<h3>📧 คิวอีเมล</h3><div class="lb">ยังไม่ได้รัน sql/52</div>'; return; }
+    const n = k => ni(st.counts?.[k] || 0);
+    box.innerHTML = `<h3>📧 คิวอีเมล (แจ้งฝ่ายบัญชี)</h3>
+      <div class="s">ส่งแล้ว ${n('sent')} · รอส่ง ${n('queued')} · กำลังส่ง ${n('sending')} · ล้มเหลว ${n('failed')}</div>
+      ${st.redirect_to ? `<div class="note w" style="margin-top:6px"><span>🧪</span><span>โหมดทดสอบ — ทุกฉบับส่งไปที่ <b>${esc(st.redirect_to)}</b> แทนผู้รับจริง
+        (เลิกทดสอบ: ล้างค่า <span class="mono">email_redirect_to</span> ในตาราง app_settings)</span></div>` : ''}
+      ${st.last_error ? `<div class="lb" style="margin-top:5px;color:var(--r)">ข้อผิดพลาดล่าสุด: ${esc(st.last_error)}</div>` : ''}
+      <button class="btn gh" id="mailsend" style="margin-top:8px">📤 ส่งอีเมลที่ค้างตอนนี้</button>`;
+    $('#mailsend').onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = 'กำลังส่ง…';
+      const { data: r, error } = await sb.functions.invoke('send-outbound', { body: {} });
+      if (error || !r?.ok) toast('ส่งไม่สำเร็จ: ' + (r?.message || r?.error || error?.message || ''), 1, 8000);
+      else toast(`ส่งแล้ว ${r.sent} ฉบับ` + (r.failed ? ` · ล้มเหลว ${r.failed}` : ''));
+      loadMail();
+    };
+  };
+  loadMail();
 
   (async () => {
     try {
@@ -5958,8 +6081,11 @@ async function viewClaimRecipient(opts) {
       <label class="f" style="margin-top:8px"><span>ธนาคาร</span>
         <div style="border:1px solid var(--field);border-radius:9px;padding:8px 11px;background:var(--surface-2);font-weight:600;color:var(--ink)">🏦 ธนาคารกสิกรไทย</div>
         <span class="lb" style="display:block;margin-top:4px">บริษัทกำหนดให้เบิกจ่ายผ่านกสิกรไทยเท่านั้น</span></label>
-      <label class="f" style="margin-top:8px"><span>เลขที่บัญชี (กสิกรไทย) <b style="color:var(--r)">*</b></span>
-        <input id="rcacc" inputmode="numeric" value="${esc(cur?.bank_account_no || '')}" placeholder="เลขบัญชีธนาคาร"></label>
+      <label class="f" style="margin-top:8px"><span>เลขที่บัญชี (กสิกรไทย) ${cur?.bank_account_last4 ? '' : '<b style="color:var(--r)">*</b>'}</span>
+        ${cur?.bank_account_last4 ? `<div class="lb" style="margin:2px 0 5px">บัญชีปัจจุบัน <b class="mono">xxx-x-xx${esc(cur.bank_account_last4.slice(0, 3))}-${esc(cur.bank_account_last4.slice(3))}</b>
+          ${cur.verified_at ? '<span class="pill g">บัญชีตรวจแล้ว</span>' : '<span class="pill w">รอฝ่ายบัญชีตรวจ</span>'}</div>` : ''}
+        <input id="rcacc" inputmode="numeric" maxlength="13" autocomplete="off" value="" placeholder="${cur?.bank_account_last4 ? 'เว้นว่าง = ใช้บัญชีเดิม · กรอกเฉพาะเมื่อต้องการเปลี่ยน' : 'เลขบัญชี 10 หลัก'}">
+        <span class="lb" style="display:block;margin-top:4px">🔒 ระบบเข้ารหัสเลขบัญชี · เปลี่ยนบัญชีต้องแนบสมุดบัญชีเล่มใหม่ และฝ่ายบัญชีต้องตรวจก่อนจ่ายเงิน</span></label>
       <label class="f" style="margin-top:10px"><span>สำเนาบัตรประชาชน ${cur?.idcard_path ? '<span class="pill g">แนบแล้ว</span>' : '<b style="color:var(--r)">*</b>'}</span>
         <input type="file" id="rcidcard" accept="${FILE_ACCEPT}" style="font-size:12px;padding:6px 0"><span class="lb" id="rcidcardn"></span></label>
       <label class="f" style="margin-top:8px"><span>สำเนาสมุดบัญชี ${cur?.bankbook_path ? '<span class="pill g">แนบแล้ว</span>' : '<b style="color:var(--r)">*</b>'}</span>
@@ -5976,8 +6102,13 @@ async function viewClaimRecipient(opts) {
     const acc = $('#rcacc').value.trim();
     const fullName = hrName || [$('#rcfn')?.value.trim(), $('#rcln')?.value.trim()].filter(Boolean).join(' ');
     if (!hrName && (!$('#rcfn').value.trim() || !$('#rcln').value.trim())) return toast('กรอกชื่อ-นามสกุล (ภาษาไทย)', 1);
-    if (!acc) return toast('กรอกเลขที่บัญชี', 1);
+    const accDigits = acc.replace(/\D/g, '');
+    if (!accDigits && !cur?.bank_account_last4) return toast('กรอกเลขที่บัญชี', 1);
+    if (accDigits && accDigits.length !== 10) return toast('เลขบัญชีกสิกรไทยต้องมี 10 หลัก', 1);
     const idF = $('#rcidcard').files?.[0], bbF = $('#rcbankbook').files?.[0];
+    if (accDigits && cur?.bank_account_last4 && !bbF) return toast('เปลี่ยนเลขบัญชี ต้องแนบสำเนาสมุดบัญชีเล่มใหม่ด้วย', 1);
+    if (accDigits && cur?.bank_account_last4 && !await askConfirm('เปลี่ยนบัญชีรับเงิน?',
+        'ฝ่ายบัญชีต้องตรวจสมุดบัญชีเล่มใหม่ก่อน จึงจะจ่ายค่าเดินทางได้ — คำขอที่รอจ่ายอยู่อาจได้รับเงินช้าลง', 'เปลี่ยนบัญชี')) return;
     if (!cur?.idcard_path && !idF) return toast('แนบสำเนาบัตรประชาชน', 1);
     if (!cur?.bankbook_path && !bbF) return toast('แนบสำเนาสมุดบัญชี', 1);
     e.target.disabled = true; e.target.textContent = 'กำลังบันทึก…';
@@ -5991,9 +6122,14 @@ async function viewClaimRecipient(opts) {
     try {
       const idPath = idF ? await up(idF, 'idcard') : cur?.idcard_path;
       const bbPath = bbF ? await up(bbF, 'bankbook') : cur?.bankbook_path;
-      const { error } = await sb.from('claim_recipients').upsert({
-        user_id: S.profile.id, full_name_th: fullName, bank_name: 'ธนาคารกสิกรไทย',
-        bank_account_no: acc, idcard_path: idPath, bankbook_path: bbPath, updated_at: new Date().toISOString() });
+      // เลขบัญชีส่งไปครั้งเดียว ฐานข้อมูลเข้ารหัสแล้วลบตัวเปล่าทันที (เว้นว่าง = ไม่แตะบัญชีเดิม)
+      const row = { user_id: S.profile.id, full_name_th: fullName, bank_name: 'ธนาคารกสิกรไทย',
+        idcard_path: idPath, bankbook_path: bbPath, updated_at: new Date().toISOString() };
+      if (accDigits) row.bank_account_no = accDigits;
+      // ห้ามใช้ upsert: trigger ฝั่ง INSERT จะล้างเลขบัญชีก่อนถึงขั้น UPDATE -> แยก insert/update
+      const { error } = cur
+        ? await sb.from('claim_recipients').update(row).eq('user_id', S.profile.id)
+        : await sb.from('claim_recipients').insert(row);
       if (error) throw error;
       S.hasRecipient = true;
       toast('บันทึกข้อมูลผู้รับเงินแล้ว');
@@ -6010,7 +6146,7 @@ async function viewTravelClaim() {
   S.tab = 'home';
   // ต้องมีข้อมูลผู้รับเงินก่อน
   let rec = null;
-  try { const { data } = await sb.from('claim_recipients').select('user_id').eq('user_id', S.profile.id).maybeSingle(); rec = data; } catch {}
+  try { const { data } = await sb.from('claim_recipients').select('user_id,bank_account_last4,verified_at').eq('user_id', S.profile.id).maybeSingle(); rec = data; } catch {}
   if (!rec) { toast('กรอกข้อมูลผู้รับเงินก่อนเบิกครั้งแรก', 0, 6000); return viewClaimRecipient({ next: 'claim', back: 'home' }); }
 
   await loadCountries();
@@ -6035,6 +6171,11 @@ async function viewTravelClaim() {
   const b = el(`<main>
     <div class="note i"><span>🧾</span><span><b>เบิกค่าเดินทาง (พนักงานไม่มี Fleet card)</b><br>
       ค่าเดินทางคิดจากระยะ GPS ของทริปที่เลือก × ${rate} บาท/กม. — ค่าใช้จ่ายอื่นเลือกจาก Claim ด้านล่าง</span></div>
+    <div class="card" style="display:flex;align-items:center;gap:8px;padding:10px 12px">
+      <span>🏦</span><span style="flex:1"><span class="lb">โอนเข้าบัญชีกสิกรไทย</span>
+        <b class="mono">${rec.bank_account_last4 ? 'ลงท้าย ' + esc(rec.bank_account_last4) : '(ไม่มีเลขบัญชี)'}</b>
+        ${rec.verified_at ? '<span class="pill g">ตรวจแล้ว</span>' : '<span class="pill w">รอบัญชีตรวจ</span>'}</span>
+      <button class="link" id="tcRec">เปลี่ยน</button></div>
 
     <div class="card"><h3>ค่าเดินทาง (ระยะทาง)</h3>
       ${trips.length ? `<div class="lb" style="margin-top:6px">เลือกทริปที่จะเบิก (ทริปที่ปิดแล้วและยังไม่เคยเบิก · 90 วันล่าสุด)</div>
@@ -6109,6 +6250,7 @@ async function viewTravelClaim() {
   </main>`);
 
   shell('เบิกค่าเดินทาง', [...b.childNodes], { back: () => go('home'), tabs: true, actions: false });
+  $('#tcRec').onclick = () => viewClaimRecipient({ next: 'claim', back: 'claim' });
 
   // toggle Yes/No + ในประเทศ/ต่างประเทศ (เก็บสถานะไว้ตรวจตอนส่ง)
   const tc = { ccOther: false, abroad: false, brm: false };
@@ -6377,6 +6519,10 @@ async function renderClaimItems(box, claimId) {
 
 /* ฝ่ายบัญชี (Daojai) / superadmin — พิจารณาจ่ายค่าเดินทาง */
 // โหลดคำขอเบิกสำหรับฝ่ายบัญชี (คืน null ถ้าไม่มีสิทธิ์/เรียกไม่ได้ · [] ถ้าไม่มีรายการ)
+// สั่งส่งอีเมลที่ค้างในคิว (outbound_tasks) — ไม่รอผล ส่งไม่ได้ก็ค้างในคิวรอรอบถัดไป
+function kickOutbound() {
+  try { sb.functions.invoke('send-outbound', { body: {} }).catch(() => {}); } catch {}
+}
 async function loadAccountingClaims() {
   try { const { data } = await sb.rpc('claims_for_accounting'); return (data && data.ok) ? (data.claims || []) : null; }
   catch { return null; }
@@ -6410,7 +6556,14 @@ async function buildPayCard(c) {
     <div class="lb mono">${esc(c.emp_code || '')}${c.is_other_cc ? ' · ทำงานให้ CC ' + esc(c.cost_center_code || '') : (c.emp_cc ? ' · ' + esc(c.emp_cc) : '')}</div>
     <div class="hr"></div>
     <div class="lb">ผู้รับเงิน</div>
-    <div>${esc(r.full_name_th || '(ยังไม่ลงทะเบียน)')} · ${esc(r.bank_name || '')} ${esc(r.bank_account_no || '')}</div>
+    <div>${esc(r.full_name_th || '(ยังไม่ลงทะเบียน)')} · ${esc(r.bank_name || '')}
+      ${r.last4 ? `<b class="mono" id="acc_${c.id}">xxx-x-xx${esc(r.last4.slice(0, 3))}-${esc(r.last4.slice(3))}</b>
+        <button class="link" data-reveal="${c.user_id}" data-cid="${c.id}" style="padding:0 0 0 6px">👁 ดูเลขเต็ม</button>` : '<b style="color:var(--r)">ไม่มีเลขบัญชี</b>'}</div>
+    ${r.last4 ? (r.verified_at
+      ? `<div class="lb" style="margin-top:3px"><span class="pill g">✓ ตรวจสมุดบัญชีแล้ว</span> ${esc(r.verified_by_name || '')} · ${thDT(new Date(r.verified_at))}</div>`
+      : `<div class="note w" style="margin-top:6px"><span>⚠️</span><span>${r.changes ? 'พนักงาน<b>เปลี่ยนบัญชีรับเงิน</b>' + (r.updated_at ? ' เมื่อ ' + thDT(new Date(r.updated_at)) : '') + ' — ' : ''}ยังไม่ได้ตรวจ
+          เปิดสมุดบัญชีด้านล่าง เทียบชื่อ+เลขบัญชีให้ตรงก่อนกดยืนยัน (ต้องตรวจก่อนจึงจ่ายได้)</span></div>
+        <button class="btn gh" data-verify="${c.user_id}" style="margin-top:6px;padding:8px">✓ ตรวจสมุดบัญชีแล้ว ชื่อ/เลขตรงกัน</button>`) : ''}
     ${recLinks ? `<div style="margin-top:3px">${recLinks}</div>` : ''}
     <div class="lb" style="margin-top:6px">ค่าเดินทาง</div>
     <div class="mono">${nf(km)} กม. × ${nf(c.km_rate_thb || 6, 0)} = <b>${nf(kmAmt, 2)} บาท</b></div>
@@ -6423,7 +6576,9 @@ async function buildPayCard(c) {
     <div class="hr"></div>
     <div style="display:flex;align-items:baseline;gap:6px"><span class="lb">รวมทั้งสิ้น</span>
       <span class="mono" style="font-size:17px;font-weight:800;color:var(--b)">${nf(kmAmt + itemsAmt, 2)} บาท</span></div>
-    ${c.status === 'approved' ? `<button class="btn" data-pay="${c.id}" style="margin-top:10px">💰 ยืนยันจ่ายเงิน</button>` : ''}
+    ${c.status === 'approved' ? (r.verified_at
+      ? `<button class="btn" data-pay="${c.id}" style="margin-top:10px">💰 ยืนยันจ่ายเงิน</button>`
+      : `<div class="lb" style="margin-top:10px">💰 จ่ายเงินได้หลังตรวจบัญชีผู้รับเงินแล้ว</div>`) : ''}
   </div>`);
 }
 
