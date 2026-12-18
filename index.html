@@ -1788,7 +1788,8 @@ const NATIVE = {
     });
   },
 
-  startTracking(sessionId) { return this.call('start', { sessionId }); },
+  // startAt: ให้เปลือกหยุดเก็บเองตอนเที่ยงคืนของวันเริ่มงาน (เปลือกรุ่นเก่าไม่สนค่านี้)
+  startTracking(sessionId, startAt) { return this.call('start', { sessionId, startAt }); },
   stopTracking()           { return this.call('stop'); },
   drain()                  { return this.call('drain'); },
   permStatus()             { return this.call('perm_status'); },
@@ -1911,7 +1912,7 @@ function startWatch() {
   // อยู่ในเปลือกแอป -> ให้แอปเก็บแทน เพราะเก็บต่อได้แม้ล็อกหน้าจอ
   // ไม่เปิด watchPosition ของเบราว์เซอร์ซ้ำ จะได้ไม่นับจุดซ้ำสองทาง
   if (NATIVE.on) {
-    NATIVE.startTracking(S.trip?.id).then(r => {
+    NATIVE.startTracking(S.trip?.id, S.trip?.startAt).then(r => {
       if (r && r.ok === false && r.error) toast(r.error, 1, 8000);
     });
     if (S.nativeTimer == null) {
@@ -2113,19 +2114,124 @@ function mergeDwellStops(t) {
 /* เตือนยังไม่ปิดงาน: 21:00 แจ้งพนักงาน · 22:00 แจ้งพนักงาน+หัวหน้า
    สร้าง alert เข้า tab แจ้งเตือนทันที (curfew_check_self) ไม่ต้องรอ pg_cron
    + toast เตือนสั้น ๆ บนหน้าจอด้วย */
+// 18 ธ.ค. 2569: เดิมดูแค่ "ชั่วโมงตอนนี้" -> พอข้ามเที่ยงคืน (00:00–20:59) ไม่เตือนเลย และเป็นแค่ toast
+//   ตอนนี้นับจาก "วันที่เริ่มงาน" และเด้งกล่องเตือนที่ต้องกดรับทราบ
+function curfewLevel(t) {
+  if (!t || t.status !== 'active' || t._finishing || !t.startAt) return 0;
+  const d0 = new Date(t.startAt); d0.setHours(0, 0, 0, 0);
+  const hrs = (Date.now() - d0.getTime()) / 3600000;
+  return hrs >= 24 ? 3 : hrs >= CFG.curfewSupHour ? 2 : hrs >= CFG.curfewUserHour ? 1 : 0;
+}
 function checkCurfew() {
-  if (!S.trip) return;
-  const h = new Date().getHours();
-  if (h >= CFG.curfewUserHour && S.curfewWarned < 1) {
-    S.curfewWarned = 1;
-    toast(`ใกล้ ${CFG.curfewSupHour}:00 — ถ้าเลิกงานแล้วกรุณากดสิ้นสุดการทำงาน (แจ้งไว้ในกล่องแจ้งเตือนแล้ว)`, 1);
-    curfewNotify();
-  }
-  if (h >= CFG.curfewSupHour && S.curfewWarned < 2) {
-    S.curfewWarned = 2;
-    toast(`เลย ${CFG.curfewSupHour}:00 แล้วยังไม่ปิดงาน — ระบบแจ้งหัวหน้างานของคุณแล้ว`, 1);
-    curfewNotify();
-  }
+  const t = S.trip;
+  const lv = curfewLevel(t);
+  if (!lv || lv <= S.curfewWarned) return;
+  S.curfewWarned = lv;
+  curfewNotify();
+  if (lv >= 3) sync();                 // ข้ามวันแล้ว -> ถามเซิร์ฟเวอร์ว่าปิดให้หรือยัง (reconcileTrip)
+  if ($('#overlay')?.children.length) return;   // มีกล่องอื่นเปิดอยู่ ไม่ทับ (รอบหน้าค่อยเตือน)
+  const day = thDate(new Date(t.startAt));
+  const msg = lv >= 3
+    ? `งานวันที่ ${day} ข้ามวันแล้วยังไม่ได้กด "สิ้นสุดการทำงาน"\nหัวหน้างานได้รับแจ้งแล้ว และระบบจะปิดงานให้อัตโนมัติ`
+    : lv === 2
+      ? `เลย ${CFG.curfewSupHour}:00 น. แล้วยังไม่ปิดงาน — ระบบแจ้งหัวหน้างานของคุณแล้ว\nถ้าไม่กดปิด ระบบจะปิดให้อัตโนมัติตอนเที่ยงคืน`
+      : `ถ้าเลิกงานแล้ว กรุณากด "สิ้นสุดการทำงาน" ก่อน ${CFG.curfewSupHour}:00 น.\nเลยเวลานี้ระบบจะแจ้งหัวหน้างานของคุณ`;
+  const d = el(`<div class="dlg" data-dismiss="no">
+    <div style="font-size:30px;text-align:center">${lv >= 2 ? '🚨' : '🌙'}</div>
+    <h3 style="text-align:center">ยังไม่ได้กดสิ้นสุดการทำงาน</h3>
+    <div style="font-size:13.5px;white-space:pre-line">${esc(msg)}</div>
+    <div class="note w"><span>📍</span><span>ระหว่างนี้แอปยังบันทึกตำแหน่งของคุณอยู่</span></div>
+    <button class="btn stop" id="cfend">■ สิ้นสุดการทำงานตอนนี้</button>
+    <button class="btn gh" id="cfkeep">ยังปฏิบัติงานอยู่</button></div>`);
+  overlay(d);
+  $('#cfend').onclick = () => { closeOverlay(); endTripFlow(); };
+  $('#cfkeep').onclick = () => closeOverlay();
+}
+
+/* ทริปในเครื่องยัง "active" แต่เซิร์ฟเวอร์ปิดไปแล้ว (เที่ยงคืน / ค้างเกิน 16 ชม. / Admin)
+   -> หยุดเก็บ GPS ทันที ตัดพิกัดหลังเวลาปิดทิ้ง ส่งส่วนที่เหลือเข้าคิว แล้วเด้งแจ้ง
+   เดิมไม่มีตัวนี้: แอปเก็บพิกัดต่อเงียบ ๆ และ sync ส่ง status=active กลับไปเปิดทริปใหม่ */
+async function reconcileTrip(force) {
+  const t = S.trip;
+  if (!t || t.status !== 'active' || t._finishing || !navigator.onLine) return false;
+  if (!force && S.reconciledAt && Date.now() - S.reconciledAt < 120000) return false;
+  S.reconciledAt = Date.now();
+  let row = null;
+  try {
+    const { data, error } = await sb.from('work_sessions')
+      .select('id,status,end_at,auto_closed').eq('id', t.id).maybeSingle();
+    if (error) return false;
+    row = data;
+  } catch { return false; }
+  if (!row || !row.status || row.status === 'active') return false;   // ยังไม่ขึ้น server / ยังเปิดอยู่จริง
+
+  stopWatch();
+  const cut = row.end_at ? new Date(row.end_at).getTime() + 120000 : Infinity;
+  t.points = (t.points || []).filter(p => new Date(p.at).getTime() <= cut);
+  t.stops = (t.stops || []).filter(s => !s.arrive_at || new Date(s.arrive_at).getTime() <= cut);
+  t.status = row.status; t.end_at = row.end_at;
+  outboxAdd(t);
+  S.trip = null; LS.del('trip'); S.curfewWarned = 0;
+  S.closedNotice = { startAt: t.startAt, status: row.status };
+  if (S.ready) showClosedNotice();
+  return true;
+}
+
+async function showClosedNotice() {
+  const n = S.closedNotice; if (!n) return;
+  S.closedNotice = null;
+  try {
+    const { data } = await sb.rpc('my_unfinished_session');
+    S.unfinished = data?.has ? { session: data.session, open_stops: data.open_stops } : null;
+  } catch {}
+  const day = n.startAt ? thDate(new Date(n.startAt)) : '';
+  const auto = n.status === 'auto_closed';
+  const d = el(`<div class="dlg" data-dismiss="no">
+    <div style="font-size:30px;text-align:center">🏁</div>
+    <h3 style="text-align:center">${auto ? 'ระบบปิดงานให้อัตโนมัติแล้ว' : 'งานนี้ถูกปิดแล้ว'}</h3>
+    <div style="font-size:13.5px;white-space:pre-line">${esc(
+      (auto ? `งานวันที่ ${day} ไม่ได้กด "สิ้นสุดการทำงาน" ระบบจึงปิดให้ และแจ้งหัวหน้างานแล้ว`
+            : `งานวันที่ ${day} ถูกปิดจากระบบแล้ว`)
+      + '\nแอปหยุดบันทึกตำแหน่งแล้ว — ระยะทางนับถึงเวลาที่ระบบปิดเท่านั้น')}</div>
+    ${S.unfinished ? `<div class="note w"><span>📝</span><span>ยังมีจุดที่ยังไม่ได้ระบุ ${S.unfinished.open_stops} จุด
+      ต้องบันทึกให้ครบก่อนจึงจะเริ่มงานวันใหม่ได้</span></div>` : ''}
+    <button class="btn" id="cnok">${S.unfinished ? 'ระบุจุดที่ค้างให้ครบ' : 'รับทราบ'}</button></div>`);
+  overlay(d);
+  $('#cnok').onclick = () => { closeOverlay(); if (S.unfinished) openUnfinished(); else go('home'); };
+}
+
+/* หัวหน้างาน: ลูกทีมลืมปิดงาน -> เด้งกล่องตอนเปิดแอป (เดิมมีแค่ตัวเลขบนกระดิ่ง)
+   เด้งครั้งเดียวต่อแจ้งเตือน (จำ id ไว้ในเครื่อง) */
+async function teamCurfewPopup() {
+  if (!S.profile || $('#overlay')?.children.length) return;
+  if (S.teamPopAt && Date.now() - S.teamPopAt < 300000) return;
+  S.teamPopAt = Date.now();
+  let rows = [];
+  try {
+    const since = new Date(Date.now() - 3 * 86400000).toISOString();
+    const { data } = await sb.from('alerts').select('id,title,body,created_at')
+      .eq('to_user', S.profile.id).is('read_at', null)
+      .in('kind', ['not_closed_2200', 'session_closed'])
+      .neq('about_user', S.profile.id).gte('created_at', since)
+      .order('created_at', { ascending: false }).limit(10);
+    rows = data || [];
+  } catch { return; }
+  const seen = new Set(LS.get('teamPopSeen') || []);
+  const fresh = rows.filter(r => !seen.has(r.id));
+  if (!fresh.length) return;
+  LS.set('teamPopSeen', [...seen, ...fresh.map(r => r.id)].slice(-200));
+  const d = el(`<div class="dlg">
+    <div style="font-size:30px;text-align:center">🌙</div>
+    <h3 style="text-align:center">ลูกทีมยังไม่ปิดงาน (${fresh.length})</h3>
+    <div style="max-height:46vh;overflow:auto">${fresh.slice(0, 5).map(r => `
+      <div style="padding:8px 0;border-bottom:1px solid var(--rule)">
+        <b style="font-size:13.5px">${esc(r.title)}</b>
+        <div class="lb" style="white-space:pre-line">${esc(r.body || '')}</div></div>`).join('')}</div>
+    <button class="btn" id="tpgo">ดูแจ้งเตือนทั้งหมด</button>
+    <button class="btn gh" id="tpok">ปิด</button></div>`);
+  overlay(d);
+  $('#tpgo').onclick = () => { closeOverlay(); go('alerts'); };
+  $('#tpok').onclick = () => closeOverlay();
 }
 // สร้าง alert เข้า tab แจ้งเตือน (ของพนักงาน + หัวหน้าตอน 22:00) แล้วอัปเดตตัวเลขกระดิ่ง
 async function curfewNotify() {
@@ -2453,7 +2559,7 @@ function viewActive() {
   if ($('#addstop')) $('#addstop').onclick = () => viewStopForm();
   if ($('#addfuel')) $('#addfuel').onclick = () => viewFuelForm();
   if ($('#addpast')) $('#addpast').onclick = () => go('addpast');
-  if ($('#end')) $('#end').onclick = () => viewTripEnd();
+  if ($('#end')) $('#end').onclick = () => endTripFlow();
   if ($('#finish')) $('#finish').onclick = () => finishUnfinished();
   if ($('#resume')) $('#resume').onclick = () => { startWatch(); go('active'); };
   document.querySelectorAll('[data-cls]').forEach(b => b.onclick = () => {
@@ -2959,7 +3065,10 @@ function askDwell(stopId, mins) {
   const t = S.trip; const s = t.stops.find(x => x.id === stopId); if (!s) return;
   let store = null;
   const jts = S.master.job_types;
+  const nOpen = t.stops.filter(x => !x.job_type_code).length;
   const sheet = el(`<div class="sheet" data-dismiss="no">
+    ${S.endPending ? `<div class="note w" style="margin-bottom:8px"><span>🏁</span><span>
+      ก่อนปิดงาน: เหลือจุดที่ต้องบันทึก <b>${nOpen}</b> จุด — ครบแล้วระบบพาไปหน้าปิดงานให้</span></div>` : ''}
     <div style="text-align:center;font-size:26px">📍</div>
     <h3 style="text-align:center">บันทึกจุดที่แวะ (${mins} นาที)</h3>
     <div style="font-size:13px;color:#3C4655;text-align:center;line-height:1.6">
@@ -3011,7 +3120,9 @@ function askDwell(stopId, mins) {
     if ($('#dpl')) $('#dpl').value = x.name;   // เลือกสาขาแล้วเติมชื่อสถานที่ให้ด้วย
   });
   const finish = (patch) => { Object.assign(s, patch, { needs_reason: !patch.job_type_code, _dirty: 1 });
-    saveTrip(); sync(); closeOverlay(); go('active'); };
+    saveTrip(); sync(); closeOverlay(); go('active');
+    if (S.endPending) setTimeout(endTripFlow, 250);   // กำลังจะปิดงาน -> จุดถัดไป หรือไปหน้าปิดงาน
+  };
   const placeName = () => ($('#dpl')?.value || '').trim() || store?.name || null;
   $('#dok').onclick = () => {
     const j = jts.find(x => x.code === $('#dj').value);
@@ -3026,7 +3137,7 @@ function askDwell(stopId, mins) {
     const other = jts.find(j => j.code === 'OTHER');
     finish({ job_type_code: other?.code || null, job_note: 'พัก / ธุระส่วนตัว', place_label: placeName() });
   };
-  $('#dl').onclick = closeOverlay;
+  $('#dl').onclick = () => { S.endPending = false; closeOverlay(); };
 
   // เดาชื่อสถานที่จากพิกัดให้อัตโนมัติ: สาขา CJ ใกล้สุด (≤250 ม.) ก่อน ไม่งั้น Longdo reverse-geocode
   if (!s.place_label && s.arrive_lat != null) {
@@ -3157,6 +3268,19 @@ function viewFuelForm() {
 }
 
 /* ---------------- สิ้นสุดการทำงาน ---------------- */
+/* กด "สิ้นสุดการทำงาน" -> บันทึกจุดที่แวะที่ยังไม่ระบุให้ครบก่อน (เด้งทีละจุด)
+   ครบแล้วค่อยพาไปหน้าปิดงานเอง — เดิมไปกรอกเลขไมล์/รูปก่อน แล้วค่อยโดนตีกลับตอนกดยืนยัน */
+async function endTripFlow() {
+  const t = S.trip; if (!t) return;
+  if (NATIVE.on) { try { await drainNativePoints(); } catch {} }
+  const open = (t.stops || []).filter(s => !s.job_type_code);
+  if (!open.length) { S.endPending = false; return viewTripEnd(); }
+  if (!S.endPending) toast(`ก่อนปิดงาน: บันทึกจุดที่แวะที่ยังค้าง ${open.length} จุดให้ครบก่อน`, 0, 6000);
+  S.endPending = true;
+  if (S.view !== 'active') go('active');
+  askDwell(open[0].id, open[0].dwell_minutes || 0);
+}
+
 function viewTripEnd() {
   const t = S.trip;
   let photo = null, ocr = null, pos = null, photoOk = false;
@@ -5714,6 +5838,9 @@ async function sync() {
   syncing = true;
   S.lastSyncError = null;
   try {
+    // เซิร์ฟเวอร์ปิดทริปไปแล้ว (ลืมกดปิด) -> หยุด GPS + ย้ายเข้าคิว ก่อนส่ง
+    // ไม่งั้นจะส่ง status=active ขึ้นไปเปิดทริปกลับ (บั๊ก 18 ธ.ค. 2569)
+    if (S.trip && S.trip.status === 'active') await reconcileTrip();
     // ทริปที่ต้องส่ง: ทริปที่กำลังทำงาน + ทุกทริปในคิว (ปิดแล้วยังส่งไม่ครบ)
     const jobs = [];
     if (S.trip) jobs.push(S.trip);
@@ -5913,7 +6040,8 @@ async function viewTravelClaim() {
       ${trips.length ? `<div class="lb" style="margin-top:6px">เลือกทริปที่จะเบิก (ทริปที่ปิดแล้วและยังไม่เคยเบิก · 90 วันล่าสุด)</div>
       <div id="tcTrips" style="margin-top:6px">${trips.map((t, i) => `
         <label style="display:flex;gap:9px;align-items:center;padding:7px 0;border-bottom:1px solid var(--rule)">
-          <input type="checkbox" class="tcTrip" data-id="${esc(t.id)}" data-m="${+t.gps_distance_m || 0}" ${i === 0 ? 'checked' : ''}>
+          <input type="checkbox" class="tcTrip" data-id="${esc(t.id)}" data-m="${+t.gps_distance_m || 0}"
+            data-s="${esc(t.start_at || '')}" data-e="${esc(t.end_at || t.start_at || '')}" ${i === 0 ? 'checked' : ''}>
           <span style="flex:1">${thDate(new Date(t.start_at))}
             <span class="lb">${tripTime(t.start_at)}–${tripTime(t.end_at)}${t.status === 'auto_closed' ? ' · ระบบปิดให้' : ''}</span></span>
           <span class="mono" style="font-weight:700">${nf((+t.gps_distance_m || 0) / 1000)} กม.</span></label>`).join('')}</div>
@@ -6024,7 +6152,23 @@ async function viewTravelClaim() {
     const km = pickedTrips().reduce((a, x) => a + (+x.dataset.m || 0), 0) / 1000;
     if ($('#tcKm')) $('#tcKm').textContent = nf(km) + ' กม.';
     if ($('#tcKmAmt')) $('#tcKmAmt').textContent = nf(km * rate, 2) + ' บาท';
+    fillDates();
   };
+  // วันเริ่ม/สิ้นสุดเดินทาง = วันแรก–วันสุดท้ายของทริปที่ติ๊ก (เติมให้เอง · ถ้าผู้ใช้แก้เองแล้วไม่ทับ)
+  const ymd = iso => { const d = new Date(iso); return isNaN(d) ? '' :
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const dateIds = [['tcD1dom', 'tcD2dom'], ['tcD1', 'tcD2']];
+  dateIds.flat().forEach(id => { const i = $('#' + id); if (i) i.addEventListener('input', () => { i.dataset.manual = '1'; }); });
+  function fillDates() {
+    const p = pickedTrips();
+    const s = p.map(x => ymd(x.dataset.s)).filter(Boolean).sort();
+    const e = p.map(x => ymd(x.dataset.e)).filter(Boolean).sort();
+    dateIds.forEach(([a, z]) => {
+      const ia = $('#' + a), iz = $('#' + z);
+      if (ia && !ia.dataset.manual) ia.value = s[0] || '';
+      if (iz && !iz.dataset.manual) iz.value = e[e.length - 1] || '';
+    });
+  }
   document.querySelectorAll('.tcTrip').forEach(cb => cb.onchange = sumTrips);
   sumTrips();
 
@@ -6446,6 +6590,11 @@ async function boot() {
     } catch {}
   }
 
+  // ทริปในเครื่องยัง active แต่เซิร์ฟเวอร์ไม่ได้บอกว่าเปิดอยู่ -> ถามสถานะจริง (อาจถูกปิดตอนเที่ยงคืน)
+  if (S.trip && S.trip.status === 'active' && !(bs.active_session && bs.active_session.id === S.trip.id)) {
+    await reconcileTrip(true);
+  }
+
   // ไม่มีทริปที่กำลังทำงาน -> เช็ก "งานที่ระบบปิดให้แต่ยังระบุจุดไม่ครบ" เพื่อบล็อกเริ่มงานใหม่
   S.unfinished = null;
   if (!S.trip) {
@@ -6458,6 +6607,10 @@ async function boot() {
   S.ready = true; countPending();
   go(S.trip ? 'active' : 'home');
   sync();
+  // เด้งเตือนตอนเปิดแอป: ระบบปิดงานให้แล้ว / ยังไม่ปิดงานหลัง 21:00 / ลูกทีมลืมปิดงาน
+  S.curfewWarned = 0;
+  if (S.closedNotice) showClosedNotice();
+  else { checkCurfew(); setTimeout(teamCurfewPopup, 1500); }
 }
 
 /* ---------------------------------------------------------- lifecycle */
@@ -6470,11 +6623,20 @@ document.addEventListener('visibilitychange', () => {
     if (S.unlocked && S.hiddenAt && (Date.now() - S.hiddenAt) > CFG.lockAfterMin * 60000) {
       S.unlocked = false; S.hiddenAt = null; return boot();
     }
+    const awayMs = S.hiddenAt ? Date.now() - S.hiddenAt : 0;
     S.hiddenAt = null;
-    if (S.trip && !tracking()) startWatch();
-    keepAwake(); sync();
-    // กลับเข้าแอปแล้วเช็กว่าช่วงที่ไม่ได้ดูอยู่ ระบบตาบอดไปนานแค่ไหน
-    warnGpsGap();
+    if (!S.ready) return;
+    // กลับเข้าแอป: เช็กก่อนว่าเซิร์ฟเวอร์ปิดทริปไปหรือยัง ก่อนจะสั่งเก็บ GPS ต่อ
+    reconcileTrip(true).then(closed => {
+      if (closed) return;
+      if (S.trip && !tracking()) startWatch();
+      keepAwake(); sync();
+      // กลับเข้าแอปแล้วเช็กว่าช่วงที่ไม่ได้ดูอยู่ ระบบตาบอดไปนานแค่ไหน
+      warnGpsGap();
+      if (awayMs > 5 * 60000) S.curfewWarned = 0;   // หายไปนาน -> เตือนซ้ำได้
+      checkCurfew();
+      teamCurfewPopup();
+    });
   }
 });
 setInterval(() => {
