@@ -5157,7 +5157,25 @@ async function viewAdmin() {
             ${r.last_synced_at ? '· ซิงก์ล่าสุด ' + thDT(new Date(r.last_synced_at)) : ''}</div></div></div>`).join('')
         + (bt || []).map(b => `<div class="item"><div class="tx"><div class="h">${esc(b.label)}</div>
             <div class="s">มีผล ${esc(b.effective_date)} · ทั้งหมด ${ni(b.rows_total)} · ใหม่ ${ni(b.rows_inserted)}
-            · เปลี่ยนแปลง ${ni(b.rows_changed)} · หลุดจากไฟล์ ${ni(b.rows_left)}</div></div></div>`).join('');
+            · เปลี่ยนแปลง ${ni(b.rows_changed)} · หลุดจากไฟล์ ${ni(b.rows_left)}</div></div></div>`).join('')
+        + '<div id="ssync"></div><button class="btn gh" id="ssyncbtn" style="margin-top:8px;padding:9px">🔄 ซิงก์สาขาจาก BigQuery ตอนนี้</button>';
+      const loadSync = async () => {
+        const { data } = await sb.rpc('store_sync_status');
+        const runs = data?.ok ? (data.runs || []) : [];
+        $('#ssync').innerHTML = runs.length ? '<div class="lb" style="margin-top:8px">ซิงก์สาขาล่าสุด (อัตโนมัติทุกวัน 09:00)</div>'
+          + runs.slice(0, 3).map(r => `<div class="s" style="font-size:12px">${r.ok ? '✅' : '⚠️'} ${esc(r.chain)} · ${esc(r.source || '')}
+              · ${thDT(new Date(r.started_at))}${r.ok ? ` · ${ni(r.rows_in)} สาขา · ปิด ${ni(r.rows_closed)}` : ' · ' + esc(r.error || '')}</div>`).join('') : '';
+      };
+      loadSync();
+      $('#ssyncbtn').onclick = async (e) => {
+        e.target.disabled = true; e.target.textContent = 'กำลังซิงก์…';
+        const { data: r, error } = await sb.functions.invoke('sync-stores', { body: {} });
+        e.target.disabled = false; e.target.textContent = '🔄 ซิงก์สาขาจาก BigQuery ตอนนี้';
+        if (error || !r?.ok) toast('ซิงก์ไม่สำเร็จ: ' + (r?.message || r?.code
+          || (r?.results || []).map(x => x.error).filter(Boolean).join(' / ') || error?.message || ''), 1, 9000);
+        else toast('ซิงก์แล้ว: ' + r.results.map(x => `${x.chain} ${x.rows_in} สาขา (ปิด ${x.deactivated})`).join(' · '));
+        loadSync();
+      };
     } catch { $('#hbox').innerHTML = '<h3>สุขภาพข้อมูล</h3><div class="lb">ยังไม่มีข้อมูล</div>'; }
   })();
 
