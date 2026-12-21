@@ -4751,6 +4751,7 @@ async function viewUsers() {
         <button class="btn gh" style="width:auto;padding:6px 11px" data-f="none">ยังไม่มีบัญชี</button>
         <button class="btn gh" style="width:auto;padding:6px 11px" data-f="admin">แอดมิน</button>
         <button class="btn gh" style="width:auto;padding:6px 11px" data-f="off">ปิดใช้งาน</button>
+        <button class="btn gh" style="width:auto;padding:6px 11px" data-f="left">ลาออก</button>
       </div>
       <div id="ulist"><div class="lb">กำลังโหลด…</div></div></div>`),
   ], { back: true, tabs: true, actions: false });
@@ -4802,6 +4803,7 @@ function renderUserList() {
   if (U.filter === 'none')  rows = rows.filter(r => !r.has_account);
   if (U.filter === 'admin') rows = rows.filter(r => ['admin', 'superadmin'].includes(r.role));
   if (U.filter === 'off')   rows = rows.filter(r => r.has_account && !r.active);
+  if (U.filter === 'left')  rows = rows.filter(r => r.left_at);
 
   const total = rows.length;
   rows = rows.slice(0, 120);   // แสดงไม่เกินนี้ ไม่งั้นหน้าค้างตอนมี 2,476 คน
@@ -4815,6 +4817,7 @@ function renderUserList() {
         <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px">
           <span class="pill ${r.has_account ? (r.active ? 'g' : 'e') : 'w'}">${esc(r['สถานะ'] || '')}</span>
           ${['admin','superadmin'].includes(r.role) ? `<span class="pill b">${esc(r.role)}</span>` : ''}
+          ${r.left_at ? `<span class="pill">ลาออก ${esc(String(r.left_at))}</span>` : ''}
           ${r.has_active_pin ? '<span class="pill w">มี PIN ยังไม่ได้ใช้</span>' : ''}
           ${r.device_label ? `<span class="pill">${esc(r.device_label)}</span>` : ''}
         </div>
