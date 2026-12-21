@@ -781,7 +781,7 @@ function askPinReset(preset, onDone) {
     // ฟังก์ชันยังไม่ deploy / ส่งอีเมลไม่สำเร็จ -> ใช้ช่องทาง Admin แบบเดิม
     try { await requestAdminPinReset(code); } catch {}
     closeOverlay();
-    toast('ส่ง OTP ทางอีเมลไม่สำเร็จ — ส่งคำขอให้ Admin ออก PIN ใบใหม่แทนแล้ว', 1, 9000);
+    toast('ส่ง OTP ทางอีเมลไม่สำเร็จ (' + (r?.code || 'เชื่อมต่อไม่ได้') + ') — ส่งคำขอให้ Admin ออก PIN ใบใหม่แทนแล้ว', 1, 9000);
   };
 
   const step2 = (masked, ttl) => {
